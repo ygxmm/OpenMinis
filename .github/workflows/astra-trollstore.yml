@@ -93,8 +93,22 @@ jobs:
       - name: Build iSH and Alpine
         if: steps.libs.outputs.cache-hit != 'true'
         run: |
-          bash deps/build_ish.sh
-          bash deps/prepare_alpine_rootfs.sh
+          set -euo pipefail
+          run_logged() {
+            local label="$1"; shift
+            local log="$RUNNER_TEMP/$label.log"
+            if "$@" >"$log" 2>&1; then
+              echo "==> $label: PASS"
+              tail -n 24 "$log"
+            else
+              local rc=$?
+              echo "==> $label: FAIL (exit $rc); final log lines follow"
+              tail -n 160 "$log"
+              return "$rc"
+            fi
+          }
+          run_logged build-ish bash deps/build_ish.sh
+          run_logged prepare-alpine bash deps/prepare_alpine_rootfs.sh
       - name: Build audio and video frameworks
         if: steps.libs.outputs.cache-hit != 'true'
         run: |
