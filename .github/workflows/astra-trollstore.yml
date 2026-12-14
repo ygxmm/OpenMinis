@@ -67,13 +67,16 @@ jobs:
         if: steps.libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          go version
+          export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
           python3 -m venv "$RUNNER_TEMP/minis-tools"
           "$RUNNER_TEMP/minis-tools/bin/pip" install meson ninja
           echo "$RUNNER_TEMP/minis-tools/bin" >> "$GITHUB_PATH"
-          for item in llvm libarchive pkgconf; do
+          for item in go llvm libarchive pkgconf; do
             if ! brew list --versions "$item" >/dev/null 2>&1; then brew install --force-bottle "$item"; fi
           done
+          command -v go
+          go version
           test -x /opt/homebrew/opt/llvm/bin/clang
           echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
           xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
