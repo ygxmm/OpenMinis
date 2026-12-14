@@ -8,7 +8,7 @@ permissions:
 jobs:
   ios:
     if: github.repository == 'ygxmm/OpenMinis'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 100
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -20,7 +20,7 @@ jobs:
       - name: Configure Apple toolchain
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
+          echo "host_arch=$(uname -m)" >> "$GITHUB_ENV"
           sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
@@ -67,8 +67,9 @@ jobs:
         if: steps.libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
-          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          brew_prefix="$(brew --prefix)"
+          export PATH="$brew_prefix/bin:$brew_prefix/sbin:$PATH"
+          echo "$brew_prefix/bin" >> "$GITHUB_PATH"
           python3 -m venv "$RUNNER_TEMP/minis-tools"
           "$RUNNER_TEMP/minis-tools/bin/pip" install meson ninja
           echo "$RUNNER_TEMP/minis-tools/bin" >> "$GITHUB_PATH"
@@ -77,7 +78,10 @@ jobs:
           done
           command -v go
           go version
-          test -x /opt/homebrew/opt/llvm/bin/clang
+          llvm_prefix="$(brew --prefix llvm)"
+          test -x "$llvm_prefix/bin/clang"
+          echo "CC=$llvm_prefix/bin/clang" >> "$GITHUB_ENV"
+          echo "CXX=$llvm_prefix/bin/clang++" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
           xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Build iSH and Alpine
