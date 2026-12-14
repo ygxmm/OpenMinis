@@ -126,6 +126,13 @@ extension AIChatViewModel {
         }
         SendPerf.step("typedVocabDispatch")
 
+        // An accepted composer tap consumes its choice even if the context
+        // gate parks this prompt. A synchronous compact fallback resumes the
+        // exact pending tap, including its original route for revalidation.
+        let astra = usingComposer && skipCompactCheck
+            ? pendingSendAstraRequest
+            : consumeAstraSelection(usingComposer: usingComposer)
+
         // Check if context is near capacity
         if skipCompactCheck {
             skipCompactCheck = false
@@ -143,22 +150,20 @@ extension AIChatViewModel {
             case .ok:
                 break
             case .needsCompact:
+                pendingSendText = text
+                pendingSendAttachments = pendingAttachments
+                pendingSendIsFromComposer = usingComposer
+                pendingSendAstraRequest = astra
                 if sessionSource == "shortcut" || autoCompactSetting {
                     // Shortcut sessions can't show UI prompts; auto-compact
                     // opt-in [T-chat-auto-compact-opt-in] rides the same
                     // no-prompt path — compact and send without asking.
                     logger.info("[Context] Near capacity — auto-compacting (\(sessionSource == "shortcut" ? "shortcut session" : "autoCompactEnabled"))")
-                    pendingSendText = text
-                    pendingSendAttachments = pendingAttachments
-                    pendingSendIsFromComposer = usingComposer
                     if usingComposer { inputText = ""; attachments = [] }
                     SendPerf.setOutcome("autoCompact")
                     compactAndSend()
                     return
                 }
-                pendingSendText = text
-                pendingSendAttachments = pendingAttachments
-                pendingSendIsFromComposer = usingComposer
                 if usingComposer { inputText = ""; attachments = [] }
                 showCompactBeforeSendPrompt = true
                 logger.info("[Context] Near capacity — prompting user to compact before send")
@@ -587,7 +592,7 @@ extension AIChatViewModel {
             defer { SessionConcurrencyManager.shared.release(slotLease) }
 
             do {
-                try await self.runAgentLoop()
+                try await self.runAgentLoop(astraRequest: astra)
             } catch is CancellationError {
                 logger.info("Agent loop cancelled")
                 self.finishStoppedTurn()
@@ -609,7 +614,7 @@ extension AIChatViewModel {
                     // through to the top red banner (vm.errorMessage) instead of
                     // attaching to the assistant bubble. Same root cause as the
                     // Stop-loses-content fix.
-                    if let last = self.messages.last(where: { $0.role == .assistant }) {
+                    if let last = self.currentTurnAssistantMessage() {
                         last.error = displayDesc
                         last.blocks.removeAll { $0.kind == .text && $0.content.isEmpty }
                         // Cancel stale tool blocks left in streaming/running state
@@ -808,7 +813,7 @@ extension AIChatViewModel {
             defer { SessionConcurrencyManager.shared.release(slotLease) }
 
             do {
-                try await self.runAgentLoop(resumingAt: existingMsgIdx, committedBlocks: existingBlockCount)
+                try await self.runAgentLoop(resumingAt: existingMsgIdx, committedBlocks: existingBlockCount, recoverAstra: true)
             } catch is CancellationError {
                 logger.info("Agent loop cancelled (retry)")
                 self.finishStoppedTurn()
@@ -830,7 +835,7 @@ extension AIChatViewModel {
                     // through to the top red banner (vm.errorMessage) instead of
                     // attaching to the assistant bubble. Same root cause as the
                     // Stop-loses-content fix.
-                    if let last = self.messages.last(where: { $0.role == .assistant }) {
+                    if let last = self.currentTurnAssistantMessage() {
                         last.error = displayDesc
                         Task { await self.persistErrorInfo(displayDesc) }  // [T-error-persist-ios]
                         last.blocks.removeAll { $0.kind == .text && $0.content.isEmpty }
@@ -952,7 +957,7 @@ extension AIChatViewModel {
             defer { SessionConcurrencyManager.shared.release(slotLease) }
 
             do {
-                try await self.runAgentLoop(resumingAt: existingMsgIdx, committedBlocks: existingBlockCount)
+                try await self.runAgentLoop(resumingAt: existingMsgIdx, committedBlocks: existingBlockCount, recoverAstra: true)
             } catch is CancellationError {
                 logger.info("Agent loop cancelled (resume)")
                 self.finishStoppedTurn()
@@ -974,7 +979,7 @@ extension AIChatViewModel {
                     // through to the top red banner (vm.errorMessage) instead of
                     // attaching to the assistant bubble. Same root cause as the
                     // Stop-loses-content fix.
-                    if let last = self.messages.last(where: { $0.role == .assistant }) {
+                    if let last = self.currentTurnAssistantMessage() {
                         last.error = displayDesc
                         Task { await self.persistErrorInfo(displayDesc) }  // [T-error-persist-ios]
                         last.blocks.removeAll { $0.kind == .text && $0.content.isEmpty }
@@ -1075,7 +1080,7 @@ extension AIChatViewModel {
             defer { SessionConcurrencyManager.shared.release(slotLease) }
 
             do {
-                try await self.runAgentLoop()
+                try await self.runAgentLoop(recoverAstra: true)
             } catch is CancellationError {
                 logger.info("Agent loop cancelled (orphan-tail resume)")
                 self.finishStoppedTurn()
@@ -1089,7 +1094,7 @@ extension AIChatViewModel {
                     // runAgentLoop appended the assistant row, so this attaches
                     // to the bubble; reportTurnFailure is the fallback for the
                     // window before that append. [T-ios-error-banner-lost]
-                    if let last = self.messages.last(where: { $0.role == .assistant }) {
+                    if let last = self.currentTurnAssistantMessage() {
                         last.error = displayDesc
                         Task { await self.persistErrorInfo(displayDesc) }  // [T-error-persist-ios]
                         last.blocks.removeAll { $0.kind == .text && $0.content.isEmpty }

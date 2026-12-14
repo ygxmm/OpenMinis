@@ -1160,6 +1160,55 @@ final class OpenAIProvider: LLMProvider {
         return (lineStream, statusCode)
     }
 
+    /// One-shot JSON request for the public Responses background lifecycle
+    /// (create, retrieve, cancel). Reuses the provider's routed URLSession and
+    /// auth/header policy; it must not use URLSession.shared because per-provider
+    /// network routing and proxy settings are part of this transport contract.
+    func requestResponsesJSON(
+        body: [String: Any] = [:],
+        responseID: String? = nil,
+        cancel: Bool = false
+    ) async throws -> [String: Any] {
+        guard PersistentReasoningPolicy.eligible(id: model.id, responses: forceResponsesAPI,
+            apiKey: !isOAuth, azure: isAzure, base: customBaseURL), !isMistral,
+            absoluteEndpointOverride == nil else { throw AstraFailure.route }
+        let resource: String
+        if let responseID {
+            guard PersistentReasoningPolicy.validID(responseID) else { throw AstraFailure.invalid }
+            resource = "/responses/\(responseID)" + (cancel ? "/cancel" : "")
+        } else {
+            guard !cancel else { throw AstraFailure.invalid }
+            resource = "/responses"
+        }
+        let base = resolvedAPIBase(customBaseURL ?? "https://api.openai.com", appendV1: appendV1Suffix)
+        let v1Path = appendV1Suffix ? "/v1" : ""
+        let url = try requireURL(URLBuilding.join(base, v1Path, resource))
+        var request = URLRequest(url: url)
+        request.httpMethod = responseID == nil || cancel ? "POST" : "GET"
+        request.timeoutInterval = responseID == nil ? 90 : 18
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if request.httpMethod == "POST" {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            try guardRequestBodySize(body, context: "persistentResponsesJSON")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        }
+        let token = try await getToken()
+        applyKeyAuth(&request, token: token)
+        for (key, value) in extraHeaders { request.setValue(value, forHTTPHeaderField: key) }
+        for (key, value) in perRequestHeaders?(body) ?? [:] { request.setValue(value, forHTTPHeaderField: key) }
+
+        let (data, response) = try await sharedSession(tag: networkTag).data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200..<300).contains(status) else {
+            throw AstraFailure.http(status)
+        }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw AstraFailure.invalid
+        }
+        return object
+    }
+
     // MARK: - Request Building
 
     /// Whether this provider should use the Chat Completions API shape.

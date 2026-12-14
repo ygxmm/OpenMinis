@@ -506,14 +506,16 @@ extension AIChatViewModel {
     /// Compact then send the pending message.
     func compactAndSend() {
         showCompactBeforeSendPrompt = false
-        let text = pendingSendText ?? ""
+        guard let text = pendingSendText else { return }
         let atts = pendingSendAttachments
-        // [T-programmatic-prompt-no-composer] Consume the provenance with the
-        // text: the eventual send() must know whether this was the composer's.
+        // Keep the pending choice through the synchronous no-history send().
+        // On the asynchronous path its sole owner becomes the queued prompt.
         let fromComposer = pendingSendIsFromComposer
-        pendingSendText = nil
-        pendingSendAttachments = []
-        pendingSendIsFromComposer = false
+        defer {
+            pendingSendText = nil
+            pendingSendAttachments = []
+            pendingSendIsFromComposer = false
+        }
 
         // Show the message as queued immediately
         // [T-paste-live-bubble-card] Same birth-time plan as send()/enqueue:
@@ -523,6 +525,7 @@ extension AIChatViewModel {
         var queuedPrompt = QueuedPrompt(text: text, attachments: atts,
                                         pastePlan: pastePlanned.plan)
         queuedPrompt.fromComposer = fromComposer
+        queuedPrompt.astraRequest = fromComposer ? pendingSendAstraRequest : nil
         promptQueue.append(queuedPrompt)
         let chatMsg = ChatMessage(role: .user, content: text, isQueued: true)
         chatMsg.queuedPromptId = queuedPrompt.id
@@ -540,6 +543,7 @@ extension AIChatViewModel {
             promptQueue.removeAll { $0.id == queuedPrompt.id }
             messages.removeAll { $0.queuedPromptId == queuedPrompt.id }
             skipCompactCheck = true
+            defer { skipCompactCheck = false }
             // A composer-sourced text is sent the composer way (it is still the
             // draft being committed, and send() clears it); a programmatic one
             // rides the arguments - text AND files - and leaves the composer

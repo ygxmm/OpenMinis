@@ -104,6 +104,7 @@ extension AIChatViewModel {
                                   pastePlan: pastePlanned.plan)
         prompt.deferUntilIdle = deferUntilIdle
         prompt.fromComposer = usingComposer
+        prompt.astraRequest = consumeAstraSelection(usingComposer: usingComposer)
         promptQueue.append(prompt)
         // Show in chat immediately with queued styling
         let chatMsg = ChatMessage(role: .user, content: text, isQueued: true)

@@ -105,9 +105,7 @@ enum ModelsDevAPI {
     /// Looks up by provider name + model ID. Returns the original model if no match found.
     /// Only fills in fields that are currently nil/unset on the model.
     static func enrichModel(_ model: LLMModel) -> LLMModel {
-        guard let registry = loadRegistry() else { return model }
-        guard let match = resolveDevModel(for: model, in: registry) else { return model }
-        return applyDevData(to: model, from: match.model, authoritative: match.authoritative)
+        return enrich(model, registry: loadRegistry())
     }
 
     /// [T-modelsdev-id-normalization] Normalize a model id for catalog lookup.
@@ -509,18 +507,32 @@ enum ModelsDevAPI {
         return index
     }
 
-    /// Enrich an array of models in bulk.
+    /// Use the same rules for an API refresh and a single user-created entry.
     static func enrichModels(_ models: [LLMModel]) -> [LLMModel] {
-        guard let registry = loadRegistry() else { return models }
-        return models.map { model in
-            // [T-modelsdev-id-normalization] Same resolver as the single-model
-            // path: own provider → exact id → normalized id, each stage picking
-            // deterministically and preferring an entry that declares effort
-            // tiers. The fallback scan is what third-party gateways actually
-            // hit, since a relay's provider name matches no catalog key.
-            guard let match = resolveDevModel(for: model, in: registry) else { return model }
-            return applyDevData(to: model, from: match.model, authoritative: match.authoritative)
+        let registry = loadRegistry()
+        return models.map { enrich($0, registry: registry) }
+    }
+
+    private static func enrich(_ model: LLMModel, registry: [String: ModelsDevProvider]?) -> LLMModel {
+        var resolved = model
+        if let registry, let match = resolveDevModel(for: model, in: registry) {
+            resolved = applyDevData(to: model, from: match.model, authoritative: match.authoritative)
         }
+        return astraDefaults(resolved, original: model)
+    }
+
+    static func astraDefaults(_ resolved: LLMModel, original: LLMModel) -> LLMModel {
+        guard original.id == "gpt-6.3-astra" else { return resolved }
+        let defaults = LLMModel.gpt63Astra
+        var m = resolved
+        m.contextWindow = original.contextWindow ?? resolved.contextWindow ?? defaults.contextWindow
+        m.maxOutputTokens = original.maxOutputTokens ?? resolved.maxOutputTokens ?? defaults.maxOutputTokens
+        m.supportsReasoning = original.supportsReasoning ?? resolved.supportsReasoning ?? true
+        m.modalityOverride = original.modalityOverride ?? resolved.modalityOverride ?? defaults.modalityOverride
+        if m.supportsReasoning != false && m.declaresNoEffortTiers != true {
+            m.reasoningEffortValues = original.reasoningEffortValues ?? resolved.reasoningEffortValues ?? defaults.reasoningEffortValues
+        }
+        return m
     }
 
     // MARK: - Apply models.dev data to LLMModel

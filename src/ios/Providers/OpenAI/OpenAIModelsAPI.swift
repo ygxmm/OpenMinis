@@ -448,7 +448,16 @@ enum OpenAIModelsAPI {
             // text-only endpoints stay text-only, while real OpenAI vision
             // models still get `.imageInput` from the architecture block
             // above (or from models.dev / pattern inference downstream).
-            var model = LLMModel(id: id, displayName: displayName, provider: "OpenAI", modalityOverride: modality)
+            let unspecifiedAstra = id == "gpt-6.3-astra" && inputArr == nil && outputArr == nil
+            var model = LLMModel(id: id, displayName: displayName, provider: "OpenAI", modalityOverride: unspecifiedAstra ? nil : modality)
+            if id == "gpt-6.3-astra" {
+                model.supportsReasoning = item["supports_reasoning"] as? Bool
+                if let levels = item["supported_reasoning_levels"] as? [Any] {
+                    let names = levels.compactMap { ($0 as? String) ?? (($0 as? [String: Any])?["effort"] as? String) }
+                    let accepted = (LLMModel.gpt63Astra.reasoningEffortValues ?? []).filter { names.contains($0) }
+                    if !accepted.isEmpty { model.reasoningEffortValues = accepted }
+                }
+            }
             // [OpenMinis#438] A gateway that reports its own limits is the
             // authority on them; `enrichModels` below and every later
             // re-enrichment only fill what it left out (see applyDevData).

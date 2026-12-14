@@ -275,6 +275,13 @@ extension AIChatViewModel {
         StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "stop")
         // [T-user-ask] A question waiting on the user ends with the run.
         cancelPendingUserAsk()
+        // A stopped Persistent response remains owned by the server until its
+        // cancellation is confirmed. Keep a Resume affordance even if the local
+        // placeholder has no visible content; recovery will reconcile the same
+        // response ID and never create a second POST.
+        let stoppedAstraRun = astraActive != nil
+        astraActive?.stop()
+        if stoppedAstraRun { canResume = true }
         userDidCancel = true
         currentTask?.cancel()
         currentTask = nil

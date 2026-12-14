@@ -1339,8 +1339,13 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     var autoCompactSetting: Bool { UserDefaults.standard.bool(forKey: Self.autoCompactKey) }
     /// When true, shows a prompt telling user to start a new session or clear chat.
     @Published var showContextExhaustedPrompt = false
+    /// In-memory consent belongs to this pending draft. All existing resets
+    /// (cancel, reload and handoff) discard it with the text.
+    var pendingSendAstraRequest: String?
     /// Message text held back while the compact-before-send prompt is shown.
-    var pendingSendText: String?
+    var pendingSendText: String? {
+        didSet { pendingSendAstraRequest = nil }
+    }
     /// Attachments held back while the compact-before-send prompt is shown.
     var pendingSendAttachments: [InputAttachment] = []
     /// [T-programmatic-prompt-no-composer] True when `pendingSendText` came
@@ -2010,6 +2015,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// In-memory thinking level for sessions not yet persisted (no sessionId yet).
     /// nil = user hasn't explicitly set one; fall back to the default group's level.
     var pendingThinkingLevel: ThinkingLevel?
+    // Per-composer selection. It is consumed by one accepted user send only.
+    @Published var astraSelection: String?
+    @Published var astraActive: AstraRun?
+
 
     /// Append an ephemeral system info message (not sent to LLM).
     func appendSystemInfo(_ text: String, icon: String) {

@@ -5,6 +5,7 @@ enum ThinkingLevelCatalog {
         // GPT-5.6 sol/terra/luna all reach .max. (.ultra is a client-side
         // "Max + orchestration" concept — the wire effort tops out at "max",
         // reasoningEffort(for:level:) maps both .max and .ultra to "max".)
+        ({ $0 == "gpt-6.3-astra" }, .max),
         // gpt-6-astra advertises an "ultra" wire level too; deliberately NOT
         // special-cased — same .max ceiling as gpt-5.6-sol/terra, the wire
         // mapping (.max/.ultra → "max") is shared and unchanged.

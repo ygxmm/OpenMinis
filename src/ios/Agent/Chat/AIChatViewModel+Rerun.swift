@@ -20,9 +20,41 @@ import os.log
 private let logger = AppLogger(category: "AIChatVM")
 
 extension AIChatViewModel {
+    // A rerun replaces transcript rows. Once Persistent has accepted this turn,
+    // cutting those rows can destroy the only evidence of completed tool calls.
+    // Check the same anchor as cutAtUserBubble, before mutating either history.
+    private func blocksAstraRerun(at idx: Int) -> Bool {
+        guard let sid = sessionId else { return false }
+        let span = Self.locateUserBubble(
+            at: idx,
+            uiRows: messages.map { ($0.role == .user, $0.role == .user ? $0.historyAnchorId : nil) },
+            pending: messages[idx].awaitingHistoryEntry,
+            historyRows: agentHistory.map { ($0.anchorId, Self.isUserBubbleEntry($0)) })
+        guard let end = Self.cutPoints(for: span, at: idx, keepBubble: true,
+                                       historyCount: agentHistory.count).keptEntry,
+              agentHistory.indices.contains(end),
+              let row = agentHistory[...end].last(where: { Self.isUserBubbleEntry($0) })?.dbMessageId else { return false }
+        do {
+            let key = AstraRun.key(session: sid, message: row)
+            guard let job = try PersistentResponseJobStore.shared.read(key) else { return false }
+            switch job.phase {
+            case .submitting: errorMessage = AstraFailure.ambiguous.errorDescription
+            case .polling, .completed, .tools:
+                errorMessage = "∞ 此消息已有持续推理任务。请从原回复重试或继续，避免重复执行。"
+            case .cancelled, .failed, .delivered:
+                errorMessage = "∞ 此消息的持续推理任务已结束。若要重新执行，请新发消息。"
+            }
+        } catch {
+            errorMessage = AstraFailure.invalid.errorDescription
+        }
+        return true
+    }
+
     func retryFromMessage(_ messageId: UUID, replacementAttachments: [InputAttachment]? = nil) {
         settlePendingStop(before: "retryFromMessage")  // [T-stop-cleanup-before-new-turn]
         guard !isProcessing else { return }
+        if let idx = messages.firstIndex(where: { $0.id == messageId && $0.role == .user }),
+           blocksAstraRerun(at: idx) { return }
         // [T-ios-retry-keyboard] Re-running from an existing user message is a
         // retry, not a new send.
         turnStartedByRetry = true
@@ -289,7 +321,7 @@ extension AIChatViewModel {
             defer { SessionConcurrencyManager.shared.release(slotLease) }
 
             do {
-                try await self.runAgentLoop(resumingAt: effectiveResumeAt, committedBlocks: effectiveResumeBlocks)
+                try await self.runAgentLoop(resumingAt: effectiveResumeAt, committedBlocks: effectiveResumeBlocks, recoverAstra: true)
             } catch is CancellationError {
                 logger.info("Agent loop cancelled (\(label))")
                 self.finishStoppedTurn()
@@ -311,7 +343,7 @@ extension AIChatViewModel {
                     // through to the top red banner (vm.errorMessage) instead of
                     // attaching to the assistant bubble. Same root cause as the
                     // Stop-loses-content fix.
-                    if let last = self.messages.last(where: { $0.role == .assistant }) {
+                    if let last = self.currentTurnAssistantMessage() {
                         last.error = displayDesc
                         Task { await self.persistErrorInfo(displayDesc) }  // [T-error-persist-ios]
                         last.blocks.removeAll { $0.kind == .text && $0.content.isEmpty }
@@ -367,6 +399,9 @@ extension AIChatViewModel {
             // Not a tool block — nothing to anchor on.
             return
         }
+
+        if let userIdx = messages[..<asstMsgIdx].lastIndex(where: { $0.role == .user }),
+           blocksAstraRerun(at: userIdx) { return }
 
         // Degenerate: target is the first block and no real content precedes it
         // in this turn → fall back to the preceding-user-message truncation.

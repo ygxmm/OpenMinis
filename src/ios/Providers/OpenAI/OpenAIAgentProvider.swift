@@ -1129,6 +1129,72 @@ final class OpenAIAgentProvider: AgentProvider {
         }
     }
 
+    // MARK: - Explicitly opted-in background Responses. Never falls back to SSE or another route.
+    func streamAstra(_ run: AstraRun, messages: [AgentMessage], system: String,
+                     tools: [AgentToolDefinition], maxTokens: Int) throws -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        guard let instance = provider.providerInstanceId,
+              AstraRun.binding(instance: instance, base: provider.customBaseURL, append: provider.appendV1Suffix) == run.route,
+              PersistentReasoningPolicy.eligible(id: model.id, responses: provider.forceResponsesAPI,
+                apiKey: !provider.isOAuth, azure: provider.isAzure, base: provider.customBaseURL) else { throw AstraFailure.route }
+        let offered = tools.filter { $0.name != "subagent_task" }
+        let names = Set(offered.map(\.name))
+        return AsyncThrowingStream { output in
+            let task = Task {
+                do {
+                    let (json, result) = try await run.execute(makeBody: { prior in
+                        let input: [[String: Any]]
+                        if let prior {
+                            guard prior.phase == .tools, prior.response != nil,
+                                  let index = messages.lastIndex(where: { $0.role == .assistant }),
+                                  !messages[index].isInterrupted else { throw AstraFailure.pendingTools }
+                            let ids = messages[index].parts.compactMap { part -> String? in
+                                guard case .toolUse(let id, _, _, _) = part else { return nil }
+                                return Self.splitResponsesAPIIds(id).callId
+                            }
+                            guard ids.count == prior.calls.count, Set(ids) == Set(prior.calls) else { throw AstraFailure.pendingTools }
+                            let suffix = Array(messages.dropFirst(index + 1))
+                            let items = self.responsesItems(suffix, continuing: true)
+                            input = try PersistentReasoningPolicy.followUp(items, expected: prior.calls)
+                        } else {
+                            input = self.convertMessagesResponsesAPI(messages)
+                        }
+                        let key = Self.promptCacheKey(for: self.provider, modelId: self.model.id,
+                                                      systemPrompt: system, messages: messages)
+                        return try PersistentReasoningPolicy.request(input: input, instructions: system,
+                            tools: self.convertToolsResponsesAPI(offered), previous: prior?.response,
+                            maxTokens: maxTokens, cacheKey: key)
+                    }, allowed: names, transport: { body, id, cancel in
+                        try await self.provider.requestResponsesJSON(body: body, responseID: id, cancel: cancel)
+                    }, pulse: { output.yield(.streamActivity) })
+                    try Task.checkCancellation()
+                    if let model = json["model"] as? String { output.yield(.responseModel(model)) }
+                    var stop: AgentStopReason = result.callIDs.isEmpty ? .endTurn : .toolUse
+                    for part in result.parts {
+                        try Task.checkCancellation()
+                        switch part {
+                        case .summary(let text): output.yield(.thinkingDelta(text))
+                        case .text(let text):
+                            output.yield(.contentBlockStart(.text)); output.yield(.textDelta(text))
+                        case .refusal(let reason):
+                            output.yield(.refusalDetails(category: nil, explanation: reason)); stop = .refusal
+                        case .call(let call, let item, let name, let args):
+                            let id = Self.combineResponsesAPIIds(callId: call, fcId: item)
+                            output.yield(.contentBlockStart(.toolUse(id: id, name: name)))
+                            output.yield(.toolCallComplete(id: id, name: name, args: args, metadata: nil))
+                        }
+                    }
+                    if let usage = json["usage"] as? [String: Any] {
+                        output.yield(.usage(LLMUsage(UsageWire.normalize(usage, protocol: .openAIResponses))))
+                    }
+                    output.yield(.done(stopReason: stop)); output.finish()
+                } catch is CancellationError { output.finish(throwing: CancellationError()) }
+                catch let failure as AstraFailure { output.finish(throwing: failure) }
+                catch { output.finish(throwing: AstraFailure.interrupted) }
+            }
+            output.onTermination = { _ in task.cancel() }
+        }
+    }
+
     // MARK: - Prompt Cache Key
 
     /// [T-ios-prompt-cache-key-400] Whether this provider may receive the
@@ -1281,6 +1347,7 @@ final class OpenAIAgentProvider: AgentProvider {
     /// is exactly the pre-fix behavior.
     static func explicitOffEffort(for provider: OpenAIProvider, model: LLMModel, level: ThinkingLevel) -> String? {
         guard !level.isEnabled else { return nil }
+        if model.id == "gpt-6.3-astra" { return nil }  // no "none" tier on Astra
         if provider.customBaseURL == nil && !provider.isAzure { return "none" }
         let base = provider.customBaseURL?.lowercased() ?? ""
         let lid = model.id.lowercased()
@@ -2047,6 +2114,10 @@ final class OpenAIAgentProvider: AgentProvider {
     // Internal rather than private ONLY so ToolResultImageWireTests can pin the
     // tool-result image contract directly. See [T-openai-tool-result-image].
     func convertMessagesResponsesAPI(_ messages: [AgentMessage]) -> [[String: Any]] {
+        responsesItems(messages, continuing: false)
+    }
+
+    private func responsesItems(_ messages: [AgentMessage], continuing: Bool) -> [[String: Any]] {
         var result: [[String: Any]] = []
         // [FIX-261102-09] One map for the request, so a function_call and its
         // output stay paired when an id has to be rewritten.
@@ -2284,7 +2355,7 @@ final class OpenAIAgentProvider: AgentProvider {
         // its carriers are flushed by the loop above; this covers any future
         // early-exit path that skips it.
         flushImageCarriers()
-        return Self.sanitizeResponsesToolPairing(result, logger: logger)
+        return continuing ? result : Self.sanitizeResponsesToolPairing(result, logger: logger)
     }
 
     /// [T-responses-orphan-tool-output] Last gate before a Responses request

@@ -1353,15 +1353,43 @@ struct TypingIndicator: View {
 struct ThinkingLevelSheetView: View {
     let currentLevel: ThinkingLevel
     let availableLevels: [ThinkingLevel]
+    let persistentAvailable: Bool
+    let persistentBusy: Bool
+    let persistentEnabled: Bool
+    let onSelectPersistent: (Bool) -> Void
     let onSelect: (ThinkingLevel) -> Void
 
     var body: some View {
         NavigationStack {
             List {
-                thinkingRow(level: .off, isSelected: !currentLevel.isEnabled)
+                if persistentAvailable {
+                    Section {
+                        Toggle(isOn: Binding(
+                            get: { persistentEnabled },
+                            set: { onSelectPersistent($0) }
+                        )) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("∞ 持续推理 · Persistent")
+                                    Text("GPT-6.3 Astra · 仅下次发送 · 最长 24 小时")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: "infinity.circle.fill")
+                                    .foregroundStyle(.purple)
+                            }
+                        }
+                        .disabled(persistentBusy)
+                        .accessibilityIdentifier("astraPersistentToggle")
+                    } footer: {
+                        Text("服务商会在后台处理并存储本次请求的对话和响应，可能增加费用。需支持 Responses 后台查询和取消。工具在 Minis 运行时执行，本轮不切换服务商。")
+                    }
+                }
+                thinkingRow(level: .off, isSelected: !persistentEnabled && !currentLevel.isEnabled)
                 Section {
                     ForEach(availableLevels, id: \.self) { level in
-                        thinkingRow(level: level, isSelected: currentLevel == level)
+                        thinkingRow(level: level, isSelected: !persistentEnabled && currentLevel == level)
                     }
                 }
             }

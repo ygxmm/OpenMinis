@@ -168,9 +168,8 @@ extension AIChatView {
             resolvedText: resolved.map { "\($0.providerLabel) · \($0.modelName)" },
             hasBinding: vm.sessionId != nil && configStore.binding(for: vm.sessionId!) != nil,
             hasProviders: !configStore.instances.isEmpty,
-            showThinkingBadge: !vm.availableThinkingLevels.isEmpty
-                && (vm.currentThinkingLevel.isEnabled || vm.currentModelSupportsReasoning),
-            thinkingLevelName: vm.currentThinkingLevel.displayName,
+            showThinkingBadge: showAgentThinkingBadge,
+            thinkingLevelName: vm.astraBadge ? "∞" : vm.currentThinkingLevel.displayName,
             fallbackTrigger: vm.fallbackTrigger,
             fallbackPulse: fallbackPulseOpacity,
             titleLocked: titleIsVisuallyLocked
@@ -430,8 +429,7 @@ extension AIChatView {
                         // don't grow a dead toggle; an enabled level still shows
                         // unconditionally (user may have opted in on an
                         // unknown-capability model).
-                        if !vm.availableThinkingLevels.isEmpty,
-                           vm.currentThinkingLevel.isEnabled || vm.currentModelSupportsReasoning {
+                        if showAgentThinkingBadge {
                             thinkingLevelBadge
                                 .fixedSize()
                                 // Match the model-name line's descender
@@ -505,6 +503,11 @@ extension AIChatView {
         .animation(.easeInOut(duration: 0.15), value: titleIsVisuallyLocked)
     }
 
+    private var showAgentThinkingBadge: Bool {
+        vm.astraRoute != nil || vm.astraActive != nil || (!vm.availableThinkingLevels.isEmpty
+            && (vm.currentThinkingLevel.isEnabled || vm.currentModelSupportsReasoning))
+    }
+
     @ViewBuilder
     private var thinkingLevelBadge: some View {
         let level = vm.currentThinkingLevel
@@ -522,8 +525,8 @@ extension AIChatView {
                 .resizable()
                 .frame(width: 6, height: 6)
                 .opacity(level.isEnabled ? 1.0 : 0.4)
-            Text(level.displayName)
-                .font(.system(size: 8, weight: .medium))
+            Text(vm.astraBadge ? "∞" : level.displayName)
+                .font(.system(size: vm.astraBadge ? 11 : 8, weight: .medium))
         }
         .foregroundStyle(ChatColors.secondaryText)
         .padding(.horizontal, 4)
@@ -536,12 +539,20 @@ extension AIChatView {
             ThinkingLevelSheetView(
                 currentLevel: level,
                 availableLevels: vm.availableThinkingLevels,
+                persistentAvailable: vm.astraRoute != nil || vm.astraActive != nil,
+                persistentBusy: vm.isProcessing,
+                persistentEnabled: vm.astraBadge,
+                onSelectPersistent: { enabled in
+                    guard !vm.isProcessing else { return }
+                    vm.astraSelection = enabled ? vm.astraRoute : nil
+                    showThinkingLevelSheet = false
+                },
                 onSelect: { newLevel in
                     vm.setThinkingLevel(newLevel)
                     showThinkingLevelSheet = false
                 }
             )
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
         }
     }
 

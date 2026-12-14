@@ -458,10 +458,19 @@ enum QueueDeliveryPlanner {
         let interruptsAtToolGap: Bool
         /// The job id when the prompt is a scheduled fire's envelope.
         let scheduledJobId: String?
+        /// One-shot Persistent prompts require an isolated, fresh agent loop.
+        var requiresFreshLoop = false
     }
 
-    static func take(_ items: [Item], at point: QueueDeliveryPoint) -> QueueTake? {
-        guard !items.isEmpty else { return nil }
+    static func take(_ queue: [Item], at point: QueueDeliveryPoint) -> QueueTake? {
+        guard let first = queue.first else { return nil }
+        if first.requiresFreshLoop {
+            guard point == .turnEnd else { return nil }
+            return QueueTake(deliver: [first.id], coalesced: [], scheduledJobId: nil)
+        }
+        // A later opt-in also bounds the current batch. No ordinary prompt
+        // behind it can move into the earlier turn or coalesce across it.
+        let items = queue.prefix { !$0.requiresFreshLoop }
         func scheduledTake(_ jobId: String) -> QueueTake {
             let fires = items.filter { $0.scheduledJobId == jobId }
             return QueueTake(deliver: fires.suffix(1).map(\.id),
@@ -615,7 +624,8 @@ extension AIChatViewModel {
         let items = promptQueue.map { prompt in
             QueueDeliveryPlanner.Item(id: prompt.id,
                                       interruptsAtToolGap: !prompt.deferUntilIdle,
-                                      scheduledJobId: Self.scheduledCallback(inQueuedText: prompt.text)?.jobId)
+                                      scheduledJobId: Self.scheduledCallback(inQueuedText: prompt.text)?.jobId,
+                                      requiresFreshLoop: prompt.astraRequest != nil)
         }
         return QueueDeliveryPlanner.take(items, at: point)
     }

@@ -18,8 +18,102 @@ import SQLite3
 import os.log
 
 extension AIChatViewModel {
+    static func astraBinding(_ instance: ProviderInstance, id: String) -> String? {
+        guard instance.isEnabled, PersistentReasoningPolicy.eligible(id: id,
+            responses: instance.providerType == .openAIResponses,
+            apiKey: instance.credentialType == .apiKey, azure: instance.azureMode,
+            base: instance.effectiveCustomBaseURL) else { return nil }
+        return AstraRun.binding(instance: instance.id, base: instance.effectiveCustomBaseURL,
+                                append: instance.appendV1Suffix)
+    }
+
+    /// A load-balanced draft has no session ID to hash yet. An explicit
+    /// member pick bypasses this rule, just as it does in createInitialBinding.
+    static func astraDraftEntryID(strategy: RoutingStrategy, routableIDs: [String]) -> String? {
+        guard strategy != .loadBalance || routableIDs.count == 1 else { return nil }
+        return routableIDs.first
+    }
+
+    var astraRoute: String? {
+        guard helperConfig == nil, remoteDeviceId == nil else { return nil }
+        let store = ProviderConfigStore.shared
+        let candidate: ModelEntry?
+        if sessionId != nil {
+            candidate = resolveCurrentEntry()
+        } else if let draftEntryId {
+            candidate = store.entry(for: draftEntryId)
+        } else {
+            guard let groupId = initialGroupId ?? store.defaultPrimaryGroupId,
+                  let group = store.group(for: groupId) else { return nil }
+            // Keep every routable member, including non-Astra models. Filtering
+            // on Astra first could skip the actual first member of a fallback.
+            let ids = group.memberEntryIds.filter { id in
+                guard let entry = store.entry(for: id), !entry.isHidden,
+                      let instance = store.instance(for: entry.providerInstanceId) else { return false }
+                return instance.isEnabled && instance.hasAnyCredential
+            }
+            guard let id = Self.astraDraftEntryID(strategy: group.strategy, routableIDs: ids) else { return nil }
+            candidate = store.entry(for: id)
+        }
+        guard let entry = candidate, entry.model.supportsReasoning != false,
+              let instance = store.instance(for: entry.providerInstanceId) else { return nil }
+        if sessionId == nil && (entry.isHidden || !instance.hasAnyCredential) { return nil }
+        return Self.astraBinding(instance, id: entry.model.id)
+    }
+
+    /// Only an accepted composer send owns the toggle. Background arrivals
+    /// leave it available for the next composer prompt.
+    func consumeAstraSelection(usingComposer: Bool) -> String? {
+        guard usingComposer, let selected = astraSelection else { return nil }
+        astraSelection = nil
+        return selected == astraRoute ? selected : nil
+    }
+
+    var astraSelected: Bool { astraSelection != nil && astraSelection == astraRoute }
+    var astraBadge: Bool { astraActive != nil || astraSelected }
+
+    /// Use a durable user message identity. A different prompt, even with
+    /// identical text, must never receive another prompt's response or tools.
+    func resolveAstraRun(requested: String?, recovering: Bool) throws -> AstraRun? {
+        guard requested != nil || recovering else { return nil }
+        guard let session = sessionId, !session.isEmpty,
+              let row = agentHistory.last(where: { Self.isUserBubbleEntry($0) })?.dbMessageId,
+              !row.isEmpty else {
+            if requested != nil { throw AstraFailure.invalid }
+            return nil
+        }
+        let key = AstraRun.key(session: session, message: row)
+        let job = try PersistentResponseJobStore.shared.read(key)
+        if let requested {
+            guard job == nil, requested == astraRoute else { throw AstraFailure.route }
+            return AstraRun(key: key, route: requested)
+        }
+        guard let job else { return nil }
+        switch job.phase {
+        case .delivered, .failed: throw AstraFailure.failed("请新发消息")
+        case .cancelled: throw AstraFailure.cancelled
+        case .submitting: throw AstraFailure.ambiguous
+        case .polling, .completed, .tools:
+            guard job.route == astraRoute else { throw AstraFailure.route }
+            if job.phase == .tools {
+                // Check the original transcript BEFORE the generic orphan pass
+                // can fabricate an error result for a missing tool invocation.
+                guard let index = agentHistory.lastIndex(where: { $0.role == .assistant }),
+                      !agentHistory[index].isInterrupted else { throw AstraFailure.pendingTools }
+                let actual = agentHistory.dropFirst(index + 1).flatMap(\.parts).compactMap { part -> String? in
+                    guard case .toolResult(let id, _, _, _, _, _, _, _, _) = part else { return nil }
+                    return Self.pairingKey(id)
+                }
+                guard !job.calls.isEmpty, actual.count == job.calls.count,
+                      Set(actual) == Set(job.calls) else { throw AstraFailure.pendingTools }
+            }
+            return AstraRun(key: key, route: job.route)
+        }
+    }
+
     /// Set thinking level — persists if session exists, otherwise holds in memory.
     func setThinkingLevel(_ level: ThinkingLevel) {
+        astraSelection = nil
         let maxLevel = resolveCurrentEntry()?.effectiveMaxThinkingLevel ?? .xhigh
         let clamped = level == .off ? level : min(level, maxLevel)
         if let sid = sessionId {

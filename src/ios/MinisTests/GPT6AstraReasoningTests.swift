@@ -50,4 +50,17 @@ final class GPT6AstraReasoningTests: XCTestCase {
         XCTAssertNil(OpenAIAgentProvider.reasoningEffort(for: unenriched, level: .xhigh),
                      "documents why the explicit flag is load-bearing")
     }
+
+    func testGPT63AstraCatalogAndOverrides() {
+        let m = LLMModel.gpt63Astra
+        XCTAssertEqual(m.contextWindow, 1_050_000)
+        XCTAssertEqual(m.maxOutputTokens, 128_000)
+        XCTAssertEqual(m.selectableThinkingLevels, [.low, .medium, .high, .xhigh, .max])
+        XCTAssertEqual(m.catalogMaxThinkingLevel, .max)
+        let e = ModelEntry(providerInstanceId: "test", model: m,
+                           overrides: ModelOverrides(displayName: "My Astra", contextWindow: 64000))
+        XCTAssertEqual(e.model.contextWindow, 64000)
+        XCTAssertEqual(e.model.displayName, "My Astra")
+        XCTAssertEqual(e.model.reasoningEffortValues, m.reasoningEffortValues)
+    }
 }

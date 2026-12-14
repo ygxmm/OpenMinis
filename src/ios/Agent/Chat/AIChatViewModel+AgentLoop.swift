@@ -194,11 +194,19 @@ extension AIChatViewModel {
         toolFoldSeparatorSignal.send(messageId)
     }
 
-    func runAgentLoop(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil) async throws {
+    func runAgentLoop(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil,
+                      astraRequest: String? = nil, recoverAstra: Bool = false) async throws {
         helperActiveLoops += 1   // [FIX-261102-13]
         defer { helperActiveLoops -= 1 }
         do {
-            try await runAgentLoopCore(resumingAt: existingMsgIdx, committedBlocks: committedBlocks)
+            try Task.checkCancellation()
+            let run = try resolveAstraRun(requested: astraRequest, recovering: recoverAstra)
+            if let run { astraActive = run }
+            defer {
+                run?.abandonDelivery()
+                if let run, astraActive === run { astraActive = nil }
+            }
+            try await runAgentLoopCore(resumingAt: existingMsgIdx, committedBlocks: committedBlocks, astra: run)
         } catch {
             // [T-ctx-measure-outbound] A context-length rejection is the one
             // ground truth that our size estimate was too low (a borrowed ratio
@@ -212,7 +220,7 @@ extension AIChatViewModel {
         }
     }
 
-    private func runAgentLoopCore(resumingAt existingMsgIdx: Int? = nil, committedBlocks: Int? = nil) async throws {
+    private func runAgentLoopCore(resumingAt existingMsgIdx: Int?, committedBlocks: Int?, astra: AstraRun?) async throws {
         // REPRO-DIAG(2026-05-16): bump global round counter and emit a clear
         // BEGIN/END marker so the user can grep `ROUND \d+` to slice the log
         // by attempt. A "round" = one runAgentLoop invocation, which is
@@ -316,6 +324,7 @@ extension AIChatViewModel {
         userAskAskedThisRun = false  // [T-user-ask-fallback]
         logger.info("[UserAsk] exposure=\(userAskDecision.exposed) deferred=\(userAskDecision.deferred) reason=\(userAskDecision.reason)")
         var tools = makeAgentTools()
+        if astra != nil { tools.removeAll { $0.name == "subagent_task" } }
         var helperWrapUpInjected = false
         // [FEAT-261028-04] The wrap-up above was for the time budget (not the
         // turn cap), so an extension may take it back.
@@ -1161,7 +1170,15 @@ extension AIChatViewModel {
             // (card, tool_use commit, execution, tool_result) is the normal
             // path, and the next iteration is the only model request.
             let stream: AsyncThrowingStream<AgentStreamEvent, Error>
-            if let preset = takePresetToolStream(tools: tools) {
+            if let astra {
+                try Task.checkCancellation()
+                guard astraActive === astra, !userDidCancel,
+                      let openAI = provider as? OpenAIAgentProvider,
+                      activeEntryId == entry.id, astra.route == astraRoute,
+                      providerProblem(forEntryId: activeEntryId) == nil else { throw AstraFailure.route }
+                stream = try openAI.streamAstra(astra, messages: contextHistory, system: userSystemPrompt,
+                    tools: tools, maxTokens: dynamicMaxTokens(provider: provider, model: activeModel, lastContextTokens: dispatchInputTokens))
+            } else if let preset = takePresetToolStream(tools: tools) {
                 stream = preset
             } else {
                 stream = try await streamWithGroupFallback(
@@ -1315,7 +1332,13 @@ extension AIChatViewModel {
                 // returns an SSE `event: error` (e.g. overloaded_error) inside an HTTP 200
                 // response: the SDK silently terminates the stream instead of throwing.
                 // Treat as a transient error so it enters the auto-retry path below.
-                if isEmptyResponse(result) {
+                if let astra {
+                    try Task.checkCancellation()
+                    guard astraActive === astra, !userDidCancel, astra.route == astraRoute,
+                          messages.indices.contains(msgIdx), messages[msgIdx].id == runMsgId,
+                          result.stopReason != nil, !isEmptyResponse(result) else { throw AstraFailure.invalid }
+                    streamResult = result
+                } else if isEmptyResponse(result) {
                     // [T-ios-empty-after-toolresult-reminder] Special case: the
                     // server returned nothing right after we handed it a tool
                     // result. The model owes a follow-up (next tool call or a
@@ -1455,7 +1478,7 @@ extension AIChatViewModel {
                 } else {
                     streamResult = result
                 }
-            } catch let streamError as LLMError where streamError.isRetryable || streamError.isFallbackable {
+            } catch let streamError as LLMError where astra == nil && (streamError.isRetryable || streamError.isFallbackable) {
                 if StopRouting.endsRun(taskCancelled: Task.isCancelled, userStopped: userDidCancel) {
                     // [FIX-261031-04] Stopped mid-stream: no retry, no fallback.
                     StreamTraceRegistry.shared.noteUserStop(fallback: "suppressed", at: "midstream")
@@ -2099,8 +2122,35 @@ extension AIChatViewModel {
                 // it names the backup model when one took over. Passing it here
                 // (rather than letting the persist layer look up the session) is
                 // what keeps attribution correct across a silent switch.
-                if let persistedId = await persistAgentMessage(assistantMessage, tokenUsage: turnUsage, thoughtSignatures: sigMap, streamInterruptCount: interruptCount, modelEntryId: activeEntryId),
-                   assistantAgentIdx < agentHistory.count {
+                var astraError: String?
+                if let astra {
+                    try Task.checkCancellation()
+                    guard astraActive === astra, !userDidCancel,
+                          messages.indices.contains(msgIdx), messages[msgIdx].id == runMsgId,
+                          agentHistory.indices.contains(assistantAgentIdx),
+                          agentHistory[assistantAgentIdx].anchorId == assistantMessage.anchorId else {
+                        throw AstraFailure.interrupted
+                    }
+                    astraError = messages[msgIdx].error
+                }
+                let astraDeliveryID: String?
+                if let astra {
+                    guard let stableID = astra.pendingDeliveryMessageID else { throw AstraFailure.interrupted }
+                    astraDeliveryID = stableID
+                } else {
+                    astraDeliveryID = nil
+                }
+                let persistedId = await persistAgentMessage(assistantMessage, tokenUsage: turnUsage,
+                    thoughtSignatures: sigMap, streamInterruptCount: interruptCount,
+                    modelEntryId: activeEntryId, errorInfo: astraError,
+                    rawMessageId: astraDeliveryID)
+                if let astra {
+                    guard let persistedId, let sid = sessionId,
+                          let row = await ChatStore.shared.loadSingleMessage(id: persistedId),
+                          row.sessionId == sid, row.role == .assistant else { throw AstraFailure.interrupted }
+                    try astra.acknowledgeDelivery()
+                }
+                if let persistedId, assistantAgentIdx < agentHistory.count {
                     agentHistory[assistantAgentIdx].dbMessageId = persistedId
                     // [T-error-persist-ios] Persist this turn's error state AFTER the
                     // row exists + dbMessageId is assigned, keyed by that id, so the
@@ -2122,6 +2172,8 @@ extension AIChatViewModel {
                 // made it read as in-loop context for this turn. Errors above
                 // (canResume true) still inject: the user's new message takes
                 // precedence over a stale interrupted-banner from this finished turn.
+                // Let the outer drainer handle the next prompt in a fresh loop.
+                if astra != nil { break loopLabel }
                 let endInjection = await injectQueuedPromptsAsNewTurn(
                     msgIdx: &msgIdx,
                     committedBlockCount: &committedBlockCount,
@@ -2535,7 +2587,7 @@ extension AIChatViewModel {
             // only while the model is continuing (stop reason tool_use): one
             // job per gap, its own turn behind a bridge, with a reminder to
             // finish the task in progress (QueueDeliveryPlanner).
-            let gapTake = planQueueTake(at: .toolGap)
+            let gapTake = astra == nil ? planQueueTake(at: .toolGap) : nil
             if let gapTake, gapTake.scheduledJobId == nil || stopReason == .toolUse {
                 logger.info("📨[QueueInterrupt] \(self.promptQueue.count) queued prompt(s) — interrupting after current tool call to start a standalone turn (scheduled=\(gapTake.scheduledJobId?.prefix(8) ?? "-"))")
                 self.prevCommittedBlockCount = self.committedBlockCount

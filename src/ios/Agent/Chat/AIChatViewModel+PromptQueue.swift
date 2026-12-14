@@ -274,12 +274,22 @@ extension AIChatViewModel {
             for msg in self.messages where msg.queuedPromptId.map(queuedIds.contains) == true {
                 msg.historyAnchorId = queueAgentMsg.anchorId
             }
-            if let pid = await self.persistAgentMessage(queueAgentMsg, pastedParts: drainPastedParts), qIdx < self.agentHistory.count {
+            if let pid = await self.persistAgentMessage(queueAgentMsg, pastedParts: drainPastedParts),
+               self.agentHistory.indices.contains(qIdx), self.agentHistory[qIdx].anchorId == queueAgentMsg.anchorId {
                 self.agentHistory[qIdx].dbMessageId = pid
             }
 
             do {
-                try await self.runAgentLoop()
+                let astra = queued.first?.astraRequest
+                if astra != nil {
+                    // Stop/edit may have replaced the history while persistence
+                    // was suspended. Never bind this opt-in to another user row.
+                    try Task.checkCancellation()
+                    guard queued.count == 1, self.sessionId == sid,
+                          self.agentHistory.last?.anchorId == queueAgentMsg.anchorId,
+                          Self.isUserBubbleEntry(queueAgentMsg) else { throw AstraFailure.invalid }
+                }
+                try await self.runAgentLoop(astraRequest: astra)
             } catch is CancellationError {
                 logger.info("Agent loop (queued-drain) cancelled")
                 self.finishStoppedTurn()
@@ -397,6 +407,9 @@ extension AIChatViewModel {
         // [T-scheduled-preempt] One delivery = one take (QueueDeliveryPlanner):
         // a scheduled fire is its own turn, never merged with other prompts.
         guard let take = planQueueTake(at: point) else { return .none }
+        // The current loop owns its route for its entire lifetime. Leave an
+        // opted-in prompt in the queue for the outer drain's fresh loop.
+        guard promptQueue.first?.astraRequest == nil else { return .none }
         let queued = removeQueueTake(take)
         guard !queued.isEmpty else { return .none }
         let reminder = scheduledReminder(for: take, delivered: queued, at: point)

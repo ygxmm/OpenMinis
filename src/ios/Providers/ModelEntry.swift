@@ -195,6 +195,8 @@ struct ModelEntry: Identifiable, Codable, Hashable {
     /// Effective model as seen by the rest of the app: `baseModel` with `overrides` applied.
     /// New override fields: add them to the memberwise rebuild below.
     var model: LLMModel {
+        // Apply only missing Astra defaults to old cached entries before user overrides.
+        let baseModel = ModelsDevAPI.astraDefaults(self.baseModel, original: self.baseModel)
         guard !overrides.isEmpty else { return baseModel }
         // LLMModel.displayName is a `let`, so rebuild via memberwise init to apply any override.
         var rebuilt = LLMModel(
@@ -210,6 +212,11 @@ struct ModelEntry: Identifiable, Codable, Hashable {
         // Not an init parameter, so the rebuild would drop it and a renamed or
         // re-moded OpenRouter entry would fall back to the audio-bit rule.
         // [T-openrouter-voice-catalog]
+        if baseModel.id == "gpt-6.3-astra" {
+            rebuilt.reasoningEffortValues = baseModel.reasoningEffortValues
+            rebuilt.effortDeclarationIsAuthoritative = baseModel.effortDeclarationIsAuthoritative
+            rebuilt.declaresNoEffortTiers = baseModel.declaresNoEffortTiers
+        }
         rebuilt.voiceRole = baseModel.voiceRole
         // [OpenMinis#438] Same reason: re-enriching the effective model must
         // not let models.dev overwrite the limits the endpoint reported.

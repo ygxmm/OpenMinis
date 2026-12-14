@@ -330,6 +330,7 @@ enum LLMProviderFactory {
     static func makeOpenAIResponsesProvider(instance: ProviderInstance, model: LLMModel) -> OpenAIProvider {
         // [T-net-ios-phase3] Settings > Network route of this instance.
         let p = makeOpenAIResponsesProviderUnrouted(instance: instance, model: model)
+        p.providerInstanceId = instance.id
         p.networkTag = NetworkSessionFactory.tag(forProvider: instance.id)
         return p
     }

@@ -245,6 +245,9 @@ struct QueuedPrompt: Identifiable {
     /// scheduled fire, CLI, Shortcut). Only a composer prompt may be put back
     /// into the composer when its compact-and-send is cancelled.
     var fromComposer: Bool = true
+    /// One-shot, in-memory routing consent. Removal or withdrawal of this
+    /// prompt drops it. Never batch this turn with another queued prompt.
+    var astraRequest: String? = nil
 }
 
 /// Token usage for the current assistant turn.

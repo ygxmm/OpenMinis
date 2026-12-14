@@ -1640,7 +1640,7 @@ extension AIChatViewModel {
     /// through by the three user-message persist sites. Persistence cannot
     /// re-derive this itself: by the time we get here the literal is gone from
     /// the text and the buffer entry is consumed.
-    func buildRawMessage(_ msg: AgentMessage, tokenUsage: TokenUsage? = nil, snapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:], thoughtSignatures: [String: String] = [:], reasoningContent: String? = nil, streamInterruptCount: Int = 0, toolStatuses: [String: String] = [:], modelEntryId: String? = nil, pastedParts: [String: [ContentPart]] = [:]) async -> RawMessage? {
+    func buildRawMessage(_ msg: AgentMessage, tokenUsage: TokenUsage? = nil, snapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:], thoughtSignatures: [String: String] = [:], reasoningContent: String? = nil, streamInterruptCount: Int = 0, toolStatuses: [String: String] = [:], modelEntryId: String? = nil, pastedParts: [String: [ContentPart]] = [:], rawMessageId: String? = nil) async -> RawMessage? {
         // [INV-261108-02 round 3] Persistence never creates a session: a send
         // creates it first (or it is being created right now); a draft that
         // never sent has nothing to persist.
@@ -1672,7 +1672,7 @@ extension AIChatViewModel {
         }
 
         var raw = RawMessage(
-            id: UUID().uuidString, sessionId: sessionId,
+            id: rawMessageId ?? UUID().uuidString, sessionId: sessionId,
             role: msg.role == .user ? .user : .assistant,
             parts: parts, createdAt: Date(), tokenUsage: storedUsage,
             reasoningContent: reasoningContent ?? msg.reasoningContent,
@@ -2601,10 +2601,10 @@ extension AIChatViewModel {
     /// Callers should write the returned id back to `agentHistory[i].dbMessageId`
     /// so compact logic can later resolve boundaries by id.
     @discardableResult
-    func persistAgentMessage(_ msg: AgentMessage, tokenUsage: TokenUsage? = nil, snapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:], thoughtSignatures: [String: String] = [:], reasoningContent: String? = nil, streamInterruptCount: Int = 0, modelEntryId: String? = nil, pastedParts: [String: [ContentPart]] = [:], errorInfo: String? = nil) async -> String? {
+    func persistAgentMessage(_ msg: AgentMessage, tokenUsage: TokenUsage? = nil, snapshots: [String: (toolName: String, snapshot: ToolSnapshot)] = [:], thoughtSignatures: [String: String] = [:], reasoningContent: String? = nil, streamInterruptCount: Int = 0, modelEntryId: String? = nil, pastedParts: [String: [ContentPart]] = [:], errorInfo: String? = nil, rawMessageId: String? = nil) async -> String? {
         let sid = self.sessionId ?? "nil"
         logger.info("[Persist] enter sid=\(sid.prefix(8)) role=\(msg.role.rawValue) parts=\(msg.parts.count)")
-        guard var raw = await buildRawMessage(msg, tokenUsage: tokenUsage, snapshots: snapshots, thoughtSignatures: thoughtSignatures, reasoningContent: reasoningContent, streamInterruptCount: streamInterruptCount, modelEntryId: modelEntryId, pastedParts: pastedParts) else {
+        guard var raw = await buildRawMessage(msg, tokenUsage: tokenUsage, snapshots: snapshots, thoughtSignatures: thoughtSignatures, reasoningContent: reasoningContent, streamInterruptCount: streamInterruptCount, modelEntryId: modelEntryId, pastedParts: pastedParts, rawMessageId: rawMessageId) else {
             logger.warning("[Persist] buildRawMessage returned nil sid=\(sid.prefix(8)) role=\(msg.role.rawValue) — NOT WRITTEN")
             return nil
         }
@@ -2612,10 +2612,22 @@ extension AIChatViewModel {
         // [FIX-261030-11 F5] On the row from the start: an empty assistant row
         // is stored only when it carries an error (StoredAssistantRow).
         if let errorInfo { raw.errorInfo = errorInfo }
-        await ChatStore.shared.appendMessage(raw)
+        var inserted = true
+        if let rawMessageId, let existing = await ChatStore.shared.loadSingleMessage(id: rawMessageId) {
+            // Recover after SQLite commit but before the job journal ack by
+            // reusing the same row only when it contains this exact answer.
+            guard existing.sessionId == raw.sessionId, existing.role == raw.role,
+                  existing.parts == raw.parts, existing.reasoningContent == raw.reasoningContent else {
+                logger.error("[Persist] stable message ID collision with different content")
+                return nil
+            }
+            inserted = false
+        } else {
+            await ChatStore.shared.appendMessage(raw)
+        }
         // [FEAT-261107-09] A message written on this device is activity for
         // the Recent section (skipped while the chat runs: its end counts).
-        SessionBadgeStore.shared.noteActivity(raw.sessionId, source: "message")
+        if inserted { SessionBadgeStore.shared.noteActivity(raw.sessionId, source: "message") }
         // Post-write DB sanity check: query count + max(sort_order) for this session
         let stats = await ChatStore.shared.sessionWriteStats(sessionId: raw.sessionId)
         logger.info("[Persist] post-write sid=\(raw.sessionId.prefix(8)) dbCount=\(stats.count) dbMaxSortOrder=\(stats.maxSortOrder)")
@@ -2625,8 +2637,15 @@ extension AIChatViewModel {
         // runs ahead of the real count and the next reload takes the
         // "hasRemovedMessages" branch - a full rebuild of the chat (~450 ms on a
         // 2048-row session) for messages this view model wrote itself.
-        lastKnownDbSortOrder += 1
-        lastKnownDbCount = min(lastKnownDbCount + 1, stats.count)
+        // A recovered delivery reuses the existing DB order and must not
+        // manufacture a phantom append in the in-memory sync baseline.
+        if inserted {
+            lastKnownDbSortOrder += 1
+            lastKnownDbCount = min(lastKnownDbCount + 1, stats.count)
+        } else {
+            lastKnownDbSortOrder = max(lastKnownDbSortOrder, stats.maxSortOrder)
+            lastKnownDbCount = min(lastKnownDbCount, stats.count)
+        }
         return raw.id
     }
 

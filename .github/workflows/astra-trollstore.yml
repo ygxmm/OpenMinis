@@ -29,11 +29,29 @@ jobs:
           git submodule update --init --depth=1 -- deps/ish
           git -C deps/ish submodule update --init --depth=1 -- deps/libapps deps/libarchive
           echo "ish=$(git rev-parse HEAD:deps/ish)" >> "$GITHUB_ENV"
-      - name: Test Astra requests and signing policy
-        if: hashFiles('scripts/test-astra.sh') != ''
+      - name: Check packaging policy and Astra request construction
         run: |
-          bash scripts/test-astra.sh
-          python3 scripts/trollstore/test_package.py
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B scripts/trollstore/test_package.py
+          # ios-unit-tests.sh --only requires the provisioned Designed-for-iPad
+          # host. Exercise the Foundation-only production policy on this unsigned runner.
+          cat > "$RUNNER_TEMP/main.swift" <<'SWIFT'
+          import Foundation
+          let body = try PersistentReasoningPolicy.request(
+              input: [["role": "user", "content": "test"]], instructions: nil,
+              tools: [["type": "function", "name": "read"]], previous: nil,
+              maxTokens: 100, cacheKey: nil)
+          let reasoning = body["reasoning"] as? [String: Any]
+          let experimental = reasoning?["experimental"] as? [String: Any]
+          let persistent = experimental?["persistent"] as? [String: Any]
+          precondition(body["model"] as? String == "gpt-6.3-astra")
+          precondition(body["background"] as? Bool == true && body["store"] as? Bool == true)
+          precondition(body["stream"] as? Bool == false && reasoning?["effort"] == nil)
+          precondition(persistent?["deadline"] as? String == "24h")
+          SWIFT
+          xcrun --sdk macosx swiftc src/ios/Providers/PersistentReasoningPolicy.swift "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/check-astra"
+          "$RUNNER_TEMP/check-astra"
       - name: Cache native libraries
         id: libs
         uses: actions/cache@v4
@@ -75,20 +93,58 @@ jobs:
       - name: Build Minis for iOS
         run: |
           set -euo pipefail
-          xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/MinisDD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build > "$RUNNER_TEMP/build.log" 2>&1 || {
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cmp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
+          git diff --quiet HEAD -- src/ios scripts/trollstore
+          mkdir "$RUNNER_TEMP/MinisDD"
+          xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/MinisDD" MARKETING_VERSION=1.17 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build > "$RUNNER_TEMP/build.log" 2>&1 || {
             python3 -c 'import pathlib,sys; l=pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines();print("\n".join([x[:750] for x in l if "error:" in x][:100]+[x[:500] for x in l[-20:]]))' "$RUNNER_TEMP/build.log"
             exit 1
           }
           tail -n 5 "$RUNNER_TEMP/build.log"
-      - name: Sign and package TrollStore application
-        if: hashFiles('scripts/trollstore/package.py') != '' && hashFiles('scripts/test-astra.sh') != ''
+          app="$RUNNER_TEMP/MinisDD/Build/Products/Release-iphoneos/Minis.app"
+          python3 -B - "$app" "$RUNNER_TEMP/build-receipt.json" <<'PY'
+          import json, os, pathlib, subprocess, sys
+          from scripts.trollstore.package import tree_digest
+          resolved = pathlib.Path('src/ios/Minis.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')
+          pins = json.loads(resolved.read_text())['pins']
+          receipt = {
+              'source_commit': os.environ['GITHUB_SHA'], 'marketing_version': '1.17',
+              'build_number': os.environ['GITHUB_RUN_NUMBER'],
+              'unsigned_tree_sha256': tree_digest(pathlib.Path(sys.argv[1])),
+              'xcode': subprocess.check_output(['xcodebuild', '-version'], text=True).strip(),
+              'sdk_build': os.environ['sdk'], 'ish_commit': os.environ['ish'],
+              'swift_packages': {p['identity']: p['state']['revision'] for p in pins},
+          }
+          pathlib.Path(sys.argv[2]).write_text(json.dumps(receipt))
+          PY
+      - name: Compile Persistent XCTest targets
         run: |
-          mkdir -p "$RUNNER_TEMP/delivery"
-          python3 scripts/trollstore/package.py "$RUNNER_TEMP/MinisDD/Build/Products/Release-iphoneos/Minis.app" "$RUNNER_TEMP/delivery"
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/MinisTestDD"
+          xcodebuild build-for-testing -project src/ios/Minis.xcodeproj -scheme MinisUnitTests \
+            -configuration Debug -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/MinisTestDD" CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO build > "$RUNNER_TEMP/tests-build.log" 2>&1 || {
+              python3 -c 'import pathlib,sys; l=pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines();print("\\n".join([x[:750] for x in l if "error:" in x][:100]+[x[:500] for x in l[-20:]]))' "$RUNNER_TEMP/tests-build.log"
+              exit 1
+            }
+          test -d "$RUNNER_TEMP/MinisTestDD/Build/Products/Debug-iphoneos/MinisTests.xctest"
+          tail -n 8 "$RUNNER_TEMP/tests-build.log"
+      - name: Sign and verify TrollStore delivery
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/delivery"
+          python3 -B scripts/trollstore/package.py "$RUNNER_TEMP/MinisDD/Build/Products/Release-iphoneos/Minis.app" "$RUNNER_TEMP/delivery" --build-receipt "$RUNNER_TEMP/build-receipt.json"
+          cd "$RUNNER_TEMP/delivery"
+          for file in Minis-Astra-TrollStore.ipa package.json SHA256SUMS.txt; do test -s "$file"; done
+          shasum -a 256 -c SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
-        if: hashFiles('scripts/test-astra.sh') != ''
         with:
           name: Minis-Astra-TrollStore-${{ github.sha }}
-          path: ${{ runner.temp }}/delivery/
+          path: |
+            ${{ runner.temp }}/delivery/Minis-Astra-TrollStore.ipa
+            ${{ runner.temp }}/delivery/package.json
+            ${{ runner.temp }}/delivery/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7

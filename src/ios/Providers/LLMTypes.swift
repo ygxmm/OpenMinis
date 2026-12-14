@@ -362,6 +362,21 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
         supportsReasoning: true
     )
 
+    /// Official GPT-6.3 Astra catalog defaults (Responses API): 1,050,000
+    /// context, 128,000 output (therefore 922,000 available input tokens),
+    /// text/image/audio input and text output. These are defaults for when the
+    /// provider catalogue is silent; endpoint-reported capabilities still win.
+    static let gpt63Astra = LLMModel(
+        id: "gpt-6.3-astra",
+        displayName: "GPT-6.3 Astra",
+        provider: "OpenAI",
+        modalityOverride: [.textInput, .imageInput, .audioInput, .textOutput],
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        supportsReasoning: true,
+        reasoningEffortValues: ["low", "medium", "high", "xhigh", "max"]
+    )
+
     /// [T-gpt61-sol] GPT-6.1 Sol (OpenAI DevDay 2026-09-29), from CLIProxyAPI
     /// PR #6207 "register GPT-6.1 Sol and client capabilities": context
     /// 272000, max output 128000, thinking levels low…max,
@@ -637,6 +652,7 @@ struct LLMModel: Equatable, Hashable, Identifiable, Sendable, Codable {
     }
 
     static let allOpenAI: [LLMModel] = [
+        .gpt63Astra,
         .gpt54, .gpt52, .gpt5, .gpt41,
         .gpt4o, .gpt4oMini,
         .o3, .o4Mini,
