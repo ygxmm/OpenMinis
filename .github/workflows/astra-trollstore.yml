@@ -8,7 +8,7 @@ permissions:
 jobs:
   ios:
     if: github.repository == 'ygxmm/OpenMinis'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 100
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -17,9 +17,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: deps/rclone-mobile/go.mod
+          cache: true
+          cache-dependency-path: deps/rclone-mobile/go.sum
       - name: Configure Apple toolchain
         run: |
           set -euo pipefail
+          test "$(uname -m)" = arm64
           echo "host_arch=$(uname -m)" >> "$GITHUB_ENV"
           sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
           xcodebuild -version
@@ -73,7 +79,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/minis-tools"
           "$RUNNER_TEMP/minis-tools/bin/pip" install meson ninja
           echo "$RUNNER_TEMP/minis-tools/bin" >> "$GITHUB_PATH"
-          for item in go llvm libarchive pkgconf; do
+          for item in llvm libarchive pkgconf; do
             if ! brew list --versions "$item" >/dev/null 2>&1; then brew install --force-bottle "$item"; fi
           done
           command -v go
