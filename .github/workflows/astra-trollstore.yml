@@ -79,9 +79,15 @@ jobs:
           "$RUNNER_TEMP/minis-tools/bin/pip" install meson ninja
           echo "$RUNNER_TEMP/minis-tools/bin" >> "$GITHUB_PATH"
           llvm_formula="llvm@18"
-          for item in libarchive pkgconf; do
-            if ! brew list --versions "$item" >/dev/null 2>&1; then brew install --force-bottle "$item"; fi
-          done
+          if ! brew list --versions libarchive >/dev/null 2>&1; then
+            # macOS 15 Intel images no longer publish a libarchive bottle;
+            # fakefsify needs its headers and library, so build this small
+            # dependency from source instead of failing with --force-bottle.
+            brew install --build-from-source libarchive
+          fi
+          if ! brew list --versions pkgconf >/dev/null 2>&1; then
+            brew install --force-bottle pkgconf
+          fi
           if ! brew list --versions "$llvm_formula" >/dev/null 2>&1; then
             brew install --force-bottle "$llvm_formula"
           fi
