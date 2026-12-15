@@ -78,13 +78,19 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/minis-tools"
           "$RUNNER_TEMP/minis-tools/bin/pip" install meson ninja
           echo "$RUNNER_TEMP/minis-tools/bin" >> "$GITHUB_PATH"
-          for item in llvm libarchive pkgconf; do
+          llvm_formula="llvm@18"
+          for item in libarchive pkgconf; do
             if ! brew list --versions "$item" >/dev/null 2>&1; then brew install --force-bottle "$item"; fi
           done
+          if ! brew list --versions "$llvm_formula" >/dev/null 2>&1; then
+            brew install --force-bottle "$llvm_formula"
+          fi
           command -v go
           go version
-          llvm_prefix="$(brew --prefix llvm)"
+          llvm_prefix="$(brew --prefix "$llvm_formula")"
           test -x "$llvm_prefix/bin/clang"
+          export PATH="$llvm_prefix/bin:$PATH"
+          echo "$llvm_prefix/bin" >> "$GITHUB_PATH"
           echo "CC=$llvm_prefix/bin/clang" >> "$GITHUB_ENV"
           echo "CXX=$llvm_prefix/bin/clang++" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
