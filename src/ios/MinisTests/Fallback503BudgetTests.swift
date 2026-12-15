@@ -59,8 +59,8 @@ final class Fallback503BudgetTests: XCTestCase {
     }
 
     func testNonTransientErrorsHaveNoStatusCode() {
-        XCTAssertNil(Minis.LLMError.rateLimited.httpStatusCode)
-        XCTAssertFalse(Minis.LLMError.rateLimited.isServerCapacityTransient)
+        XCTAssertNil(Minis.LLMError.rateLimited().httpStatusCode)
+        XCTAssertFalse(Minis.LLMError.rateLimited().isServerCapacityTransient)
         XCTAssertNil(Minis.LLMError.providerError(message: "[503] upstream").httpStatusCode)
         XCTAssertFalse(Minis.LLMError.providerError(message: "[503] upstream").isServerCapacityTransient)
         let net = Minis.LLMError.networkError(underlying: URLError(.notConnectedToInternet))
@@ -109,7 +109,7 @@ final class Fallback503BudgetTests: XCTestCase {
     /// Scenario 4: 429 does not regress. It is `rateLimited` → `isFallbackable`,
     /// so it falls back immediately and never consults a retry budget at all.
     func testRateLimitedStillFallsBackImmediately() {
-        let e = Minis.LLMError.rateLimited
+        let e = Minis.LLMError.rateLimited()
         XCTAssertTrue(e.isFallbackable, "429 keeps its immediate-fallback path")
         XCTAssertFalse(e.isRetryable)
         XCTAssertFalse(e.isServerCapacityTransient)
