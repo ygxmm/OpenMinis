@@ -185,6 +185,37 @@ class PackagingTests(unittest.TestCase):
             digest, name = line.split()
             self.assertEqual(hashlib.sha256((self.out/name).read_bytes()).hexdigest(), digest)
 
+    def test_workflow_pins_arm_xcode_and_scopes_llvm(self):
+        workflow = (pkg.PROJECT_ROOT/'.github/workflows/astra-trollstore.yml').read_text()
+        self.assertIn('    runs-on: xcode-27', workflow)
+        self.assertNotIn('macos-15-intel', workflow)
+        steps = workflow.split('\n      - ')
+        toolchain = next(s for s in steps if s.startswith('name: Configure Apple toolchain'))
+        prerequisites = next(s for s in steps if s.startswith('name: Native prerequisites'))
+        guest = next(s for s in steps if s.startswith('name: Build iSH and Alpine'))
+        self.assertIn('test "$host_arch" = arm64', toolchain)
+        self.assertIn('/Applications/Xcode_27.1.app/Contents/Developer', toolchain)
+        self.assertIn('= "Xcode 27.1"', toolchain)
+        self.assertIn('sdk_version', toolchain)
+        self.assertIn('actual < (27, 1)', toolchain)
+        self.assertEqual(workflow.count('LLVM_FORMULA: llvm@20'), 1)
+        self.assertEqual(workflow.count('LLD_FORMULA: lld@20'), 1)
+        self.assertIn('brew list --versions "$LLVM_FORMULA"', prerequisites)
+        self.assertIn('for formula in libarchive pkgconf "$LLD_FORMULA"; do', prerequisites)
+        self.assertIn('brew install --force-bottle "$formula"', prerequisites)
+        self.assertNotIn('--build-from-source libarchive', workflow)
+        self.assertIn('llvm_bin="$(brew --prefix "$LLVM_FORMULA")/bin"', guest)
+        self.assertIn('lld_bin="$(brew --prefix "$LLD_FORMULA")/bin"', guest)
+        self.assertIn('test -x "$lld_bin/ld.lld"', guest)
+        self.assertIn('export PATH="$llvm_bin:$lld_bin:$PATH" CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"', guest)
+        self.assertIn('minis-device-v2-${{ runner.arch }}-', workflow)
+        for step in steps:
+            if step != guest:
+                self.assertNotIn('llvm_bin', step)
+                self.assertNotIn('lld_bin', step)
+                self.assertNotIn('export CC=', step)
+                self.assertNotIn('export CXX=', step)
+
     def test_workflow_requires_delivery(self):
         workflow = (pkg.PROJECT_ROOT/'.github/workflows/astra-trollstore.yml').read_text()
         self.assertNotIn('scripts/test-astra.sh', workflow)

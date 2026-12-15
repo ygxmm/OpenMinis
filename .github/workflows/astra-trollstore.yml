@@ -8,11 +8,13 @@ permissions:
 jobs:
   ios:
     if: github.repository == 'ygxmm/OpenMinis'
-    runs-on: macos-15-intel
+    runs-on: xcode-27
     timeout-minutes: 100
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      LLVM_FORMULA: llvm@20
+      LLD_FORMULA: lld@20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,11 +27,22 @@ jobs:
       - name: Configure Apple toolchain
         run: |
           set -euo pipefail
-          echo "host_arch=$(uname -m)" >> "$GITHUB_ENV"
-          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
-          echo "sdk=$(xcrun --sdk iphoneos --show-sdk-build-version)" >> "$GITHUB_ENV"
+          host_arch="$(uname -m)"
+          test "$host_arch" = arm64
+          echo "host_arch=$host_arch" >> "$GITHUB_ENV"
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          test "$(printf '%s\n' "$xcode_version" | head -n 1)" = "Xcode 27.1"
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          python3 - "$sdk_version" <<'PY'
+          import sys
+          actual = tuple(map(int, sys.argv[1].split(".")))
+          if actual < (27, 1):
+              raise SystemExit(f"iPhoneOS SDK {sys.argv[1]} is older than 27.1")
+          PY
+          sdk_build="$(xcrun --sdk iphoneos --show-sdk-build-version)"
+          echo "sdk=$sdk_build" >> "$GITHUB_ENV"
           cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
           git submodule update --init --depth=1 -- deps/ish
           git -C deps/ish submodule update --init --depth=1 -- deps/libapps deps/libarchive
@@ -78,30 +91,28 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/minis-tools"
           "$RUNNER_TEMP/minis-tools/bin/pip" install meson ninja
           echo "$RUNNER_TEMP/minis-tools/bin" >> "$GITHUB_PATH"
-          llvm_formula="llvm@18"
-          if ! brew list --versions libarchive >/dev/null 2>&1; then
-            # macOS 15 Intel images no longer publish a libarchive bottle;
-            # fakefsify needs its headers and library, so build this small
-            # dependency from source instead of failing with --force-bottle.
-            brew install --build-from-source libarchive
+          if ! brew list --versions "$LLVM_FORMULA" >/dev/null 2>&1; then
+            echo "Preinstalled Homebrew $LLVM_FORMULA is required" >&2
+            exit 1
           fi
-          if ! brew list --versions pkgconf >/dev/null 2>&1; then
-            brew install --force-bottle pkgconf
-          fi
-          if ! brew list --versions "$llvm_formula" >/dev/null 2>&1; then
-            brew install --force-bottle "$llvm_formula"
-          fi
+          for formula in libarchive pkgconf "$LLD_FORMULA"; do
+            if ! brew list --versions "$formula" >/dev/null 2>&1; then
+              brew install --force-bottle "$formula"
+            fi
+          done
           command -v go
           go version
-          llvm_prefix="$(brew --prefix "$llvm_formula")"
-          test -x "$llvm_prefix/bin/clang"
       - name: Build iSH and Alpine
         if: steps.libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          # Only the guest ELF build and native rootfs tools need Homebrew LLVM.
-          llvm_bin="$(brew --prefix llvm@18)/bin"
-          export PATH="$llvm_bin:$PATH" CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
+          # Use Homebrew clang and the separate ELF linker only for this step.
+          llvm_bin="$(brew --prefix "$LLVM_FORMULA")/bin"
+          lld_bin="$(brew --prefix "$LLD_FORMULA")/bin"
+          test -x "$llvm_bin/clang"
+          test -x "$llvm_bin/clang++"
+          test -x "$lld_bin/ld.lld"
+          export PATH="$llvm_bin:$lld_bin:$PATH" CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
           export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig"
           run_logged() {
             local label="$1"; shift
