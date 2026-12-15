@@ -189,13 +189,19 @@ class PackagingTests(unittest.TestCase):
         workflow = (pkg.PROJECT_ROOT/'.github/workflows/astra-trollstore.yml').read_text()
         self.assertNotIn('scripts/test-astra.sh', workflow)
         steps = workflow.split('\n      - ')
-        for token in ['scripts/trollstore/test_package.py', 'scripts/trollstore/package.py', 'actions/upload-artifact@']:
+        for token in ['scripts/trollstore/test_package.py', 'scripts/trollstore/package.py']:
             matches = [step for step in steps if token in step]
             self.assertEqual(len(matches), 1, token)
             self.assertNotIn('\n        if:', matches[0], token)
+        uploads = [step for step in steps if 'actions/upload-artifact@' in step]
+        self.assertEqual(len(uploads), 2)
+        delivery = next(step for step in uploads if '/delivery/' in step)
+        diagnostics = next(step for step in uploads if 'native-diagnostics' in step)
+        self.assertIn('if: always()', diagnostics)
+        self.assertIn('build-ish.log', diagnostics)
         for name in pkg.ARTIFACT_NAMES:
-            self.assertIn('/delivery/' + name, matches[0])
-        self.assertIn('if-no-files-found: error', matches[0])
+            self.assertIn('/delivery/' + name, delivery)
+        self.assertIn('if-no-files-found: error', delivery)
         self.assertIn('shasum -a 256 -c SHA256SUMS.txt', workflow)
         self.assertIn('--build-receipt ', workflow)
 

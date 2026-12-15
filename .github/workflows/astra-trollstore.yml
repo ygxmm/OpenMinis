@@ -109,6 +109,16 @@ jobs:
           }
           run_logged build-ish bash deps/build_ish.sh
           run_logged prepare-alpine bash deps/prepare_alpine_rootfs.sh
+      - name: Upload native prerequisite diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-Astra-native-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/build-ish.log
+            ${{ runner.temp }}/prepare-alpine.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Build audio and video frameworks
         if: steps.libs.outputs.cache-hit != 'true'
         run: |
