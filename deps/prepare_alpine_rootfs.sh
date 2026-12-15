@@ -123,6 +123,20 @@ build_fakefsify() {
     log_info "Building fakefsify tool..."
 
     local BUILD_DIR="$ISH_DIR/build-native"
+    local HOST_ARCH="$(uname -m)"
+    local GUEST_ARCH
+
+    case "$HOST_ARCH" in
+        x86_64|i386)
+            GUEST_ARCH="x86"
+            ;;
+        arm64|aarch64)
+            GUEST_ARCH="arm64"
+            ;;
+        *)
+            log_error "Unsupported native host architecture: $HOST_ARCH"
+            ;;
+    esac
 
     # Check if already built
     if [ -x "$BUILD_DIR/tools/fakefsify" ]; then
@@ -146,7 +160,7 @@ build_fakefsify() {
             -Dlog="" \
             -Dkernel=ish \
             -Dengine=asbestos \
-            -Dguest_arch=arm64
+            -Dguest_arch="$GUEST_ARCH"
     fi
 
     # Build only fakefsify
