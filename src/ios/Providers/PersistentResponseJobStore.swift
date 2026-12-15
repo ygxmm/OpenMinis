@@ -113,7 +113,7 @@ final class AstraRun: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return delivery?.messageID
     }
-    private func takeDelivery() -> (owner: UUID, revision: UUID)? {
+    private func takeDelivery() -> (owner: UUID, revision: UUID, messageID: String)? {
         lock.lock(); defer { lock.unlock() }
         let pending = delivery
         delivery = nil

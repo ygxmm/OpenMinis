@@ -194,11 +194,26 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(len(matches), 1, token)
             self.assertNotIn('\n        if:', matches[0], token)
         uploads = [step for step in steps if 'actions/upload-artifact@' in step]
-        self.assertEqual(len(uploads), 2)
-        delivery = next(step for step in uploads if '/delivery/' in step)
+        self.assertEqual(len(uploads), 3)
         diagnostics = next(step for step in uploads if 'native-diagnostics' in step)
+        xcode_diagnostics = next(step for step in uploads if 'xcode-diagnostics' in step)
+        delivery = next(step for step in uploads if '/delivery/' in step)
         self.assertIn('if: always()', diagnostics)
         self.assertIn('build-ish.log', diagnostics)
+        self.assertIn('if: always()', xcode_diagnostics)
+        self.assertIn('build.log', xcode_diagnostics)
+        self.assertIn('/tests-build.log', xcode_diagnostics)
+        self.assertNotIn('\n        if:', delivery)
+        builds = [s for s in steps if 'build-for-testing' in s]
+        self.assertEqual(len(builds), 1)
+        self.assertLess(steps.index(builds[0]), steps.index(xcode_diagnostics))
+        self.assertLess(builds[0].index('-scheme Minis build'), builds[0].index('build-for-testing'))
+        self.assertNotIn('MinisTestDD', workflow)
+        self.assertIn('PersistentResponseJobStore.swift', workflow)
+        for line in workflow.splitlines():
+            if '$GITHUB_ENV' in line or '$GITHUB_PATH' in line:
+                for forbidden in ('CC=', 'CXX=', 'llvm', 'PKG_CONFIG_PATH='):
+                    self.assertNotIn(forbidden, line)
         for name in pkg.ARTIFACT_NAMES:
             self.assertIn('/delivery/' + name, delivery)
         self.assertIn('if-no-files-found: error', delivery)

@@ -55,19 +55,19 @@ jobs:
           precondition(body["stream"] as? Bool == false && reasoning?["effort"] == nil)
           precondition(persistent?["deadline"] as? String == "24h")
           SWIFT
-          xcrun --sdk macosx swiftc src/ios/Providers/PersistentReasoningPolicy.swift "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/check-astra"
+          xcrun --sdk macosx swiftc src/ios/Providers/PersistentReasoningPolicy.swift src/ios/Providers/PersistentResponseJobStore.swift "$RUNNER_TEMP/main.swift" -o "$RUNNER_TEMP/check-astra"
           "$RUNNER_TEMP/check-astra"
+          xcrun --sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Cache native libraries
         id: libs
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: |
+          path: &native_paths |
             deps/frameworks
             deps/libs
             deps/include
             deps/resources
-          key: minis-device-v1-${{ runner.arch }}-${{ env.sdk }}-${{ env.ish }}-${{ hashFiles('deps/*.sh','deps/rclone-mobile/**','deps/lame-3.100/**','deps/patches/**','deps/aot/**') }}
-          save-always: true
+          key: minis-device-v2-${{ runner.arch }}-${{ env.sdk }}-${{ env.ish }}-${{ hashFiles('deps/*.sh','deps/rclone-mobile/**','deps/lame-3.100/**','deps/patches/**','deps/aot/**') }}
       - name: Native prerequisites
         if: steps.libs.outputs.cache-hit != 'true'
         run: |
@@ -95,16 +95,14 @@ jobs:
           go version
           llvm_prefix="$(brew --prefix "$llvm_formula")"
           test -x "$llvm_prefix/bin/clang"
-          export PATH="$llvm_prefix/bin:$PATH"
-          echo "$llvm_prefix/bin" >> "$GITHUB_PATH"
-          echo "CC=$llvm_prefix/bin/clang" >> "$GITHUB_ENV"
-          echo "CXX=$llvm_prefix/bin/clang++" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
-          xcrun -sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Build iSH and Alpine
         if: steps.libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          # Only the guest ELF build and native rootfs tools need Homebrew LLVM.
+          llvm_bin="$(brew --prefix llvm@18)/bin"
+          export PATH="$llvm_bin:$PATH" CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
+          export PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig"
           run_logged() {
             local label="$1"; shift
             local log="$RUNNER_TEMP/$label.log"
@@ -138,9 +136,16 @@ jobs:
       - name: Build networking and storage
         if: steps.libs.outputs.cache-hit != 'true'
         run: bash deps/build_rclone_ios.sh
+      - name: Save completed native libraries
+        if: steps.libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *native_paths
+          key: ${{ steps.libs.outputs.cache-primary-key }}
       - name: Build Minis for iOS
         run: |
           set -euo pipefail
+          xcrun --sdk iphoneos clang --version
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           cmp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
           git diff --quiet HEAD -- src/ios scripts/trollstore
@@ -169,16 +174,28 @@ jobs:
       - name: Compile Persistent XCTest targets
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/MinisTestDD"
-          xcodebuild build-for-testing -project src/ios/Minis.xcodeproj -scheme MinisUnitTests \
-            -configuration Debug -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/MinisTestDD" CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO build > "$RUNNER_TEMP/tests-build.log" 2>&1 || {
-              python3 -c 'import pathlib,sys; l=pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines();print("\\n".join([x[:750] for x in l if "error:" in x][:100]+[x[:500] for x in l[-20:]]))' "$RUNNER_TEMP/tests-build.log"
-              exit 1
-            }
-          test -d "$RUNNER_TEMP/MinisTestDD/Build/Products/Debug-iphoneos/MinisTests.xctest"
+          dd="$RUNNER_TEMP/MinisDD"
+          args=(-project src/ios/Minis.xcodeproj -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$dd" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
+          {
+            xcodebuild "${args[@]}" -scheme Minis build &&
+            test -s "$dd/Build/Products/Debug-iphoneos/Minis.app/Minis.debug.dylib" &&
+            xcodebuild "${args[@]}" -scheme MinisUnitTests build-for-testing
+          } > "$RUNNER_TEMP/tests-build.log" 2>&1 || {
+            tail -n 45 "$RUNNER_TEMP/tests-build.log"
+            exit 1
+          }
+          test -s "$dd/Build/Products/Debug-iphoneos/MinisTests.xctest/MinisTests" || test -s "$dd/Build/Products/Debug-iphoneos/MinisTestHost.app/PlugIns/MinisTests.xctest/MinisTests"
           tail -n 8 "$RUNNER_TEMP/tests-build.log"
+      - name: Upload Xcode build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-Astra-xcode-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/tests-build.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Sign and verify TrollStore delivery
         run: |
           set -euo pipefail
